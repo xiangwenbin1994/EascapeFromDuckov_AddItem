@@ -8,7 +8,6 @@ namespace DuckovItemAdder
     {
         private ItemAdderWindow _window;
         private bool _shutdown = true;
-        private float _nextCatalogAttempt;
 
         protected override void OnAfterSetup()
         {
@@ -18,7 +17,6 @@ namespace DuckovItemAdder
             try
             {
                 _window = new ItemAdderWindow();
-                _window.TryPrepareCatalog();
                 Debug.Log("[DuckovItemAdder] Ready. Press F3 while a save is loaded.");
             }
             catch (Exception ex)
@@ -40,22 +38,16 @@ namespace DuckovItemAdder
                 return;
             }
 
-            if (!_window.CatalogPrepared && Time.unscaledTime >= _nextCatalogAttempt)
-            {
-                _nextCatalogAttempt = Time.unscaledTime + 1f;
-                _window.TryPrepareCatalog();
-            }
-
             Keyboard keyboard = Keyboard.current;
             if (keyboard == null || !keyboard.f3Key.wasPressedThisFrame)
             {
                 return;
             }
 
-            if (!_window.IsOpen && CharacterMainControl.Main == null)
-            {
-                return;
-            }
+            Debug.Log(
+                "[DuckovItemAdder] F3 pressed. Player available: " +
+                (CharacterMainControl.Main != null) +
+                ", panel open: " + _window.IsOpen + ".");
 
             try
             {
