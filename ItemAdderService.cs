@@ -13,6 +13,7 @@ namespace DuckovItemAdder
         public string InternalName;
         public Sprite Icon;
         public string[] TagNames;
+        public int PrimaryCategory;
     }
 
     internal sealed class ItemAdderResult
@@ -51,6 +52,7 @@ namespace DuckovItemAdder
             int fallbackNameCount = 0;
             int unresolvedIconCount = 0;
             int familyIconCount = 0;
+            int representativeIconCount = 0;
 
             foreach (int id in ids)
             {
@@ -121,8 +123,8 @@ namespace DuckovItemAdder
                 }
             }
 
-            // A few attachments exist in the item database without their own icon or localized name.
-            // Reuse the icon of the closest existing member of the same family when possible.
+            // A few attachments and the older ammo families exist in the item database without
+            // their own icon. Reuse the icon of the closest existing member of the same family.
             for (int i = 0; i < result.Count; i++)
             {
                 ItemEntry entry = result[i];
@@ -131,30 +133,103 @@ namespace DuckovItemAdder
                     continue;
                 }
 
-                string sourceName = GetFallbackIconSource(entry.InternalName);
-                if (!string.IsNullOrEmpty(sourceName) &&
-                    entriesByInternalName.TryGetValue(sourceName, out ItemEntry source) &&
-                    source.Icon != null)
+                string[] sourceNames = GetFallbackIconSources(entry.InternalName);
+                for (int sourceIndex = 0; sourceIndex < sourceNames.Length; sourceIndex++)
                 {
-                    entry.Icon = source.Icon;
-                    familyIconCount++;
+                    if (entriesByInternalName.TryGetValue(sourceNames[sourceIndex], out ItemEntry source) &&
+                        source.Icon != null)
+                    {
+                        entry.Icon = source.Icon;
+                        familyIconCount++;
+                        break;
+                    }
                 }
-                else
+            }
+
+            for (int i = 0; i < result.Count; i++)
+            {
+                result[i].PrimaryCategory = FindPrimaryCategory(result[i]);
+            }
+
+            // The game has no dedicated art for some old items. Borrow an actual in-game item icon
+            // from the same category, preferring the item with the most matching tags.
+            var candidatesByCategory = new Dictionary<int, List<ItemEntry>>();
+            for (int i = 0; i < result.Count; i++)
+            {
+                ItemEntry candidate = result[i];
+                if (candidate.Icon == null || candidate.PrimaryCategory < 0)
+                {
+                    continue;
+                }
+
+                if (!candidatesByCategory.TryGetValue(candidate.PrimaryCategory, out List<ItemEntry> candidates))
+                {
+                    candidates = new List<ItemEntry>();
+                    candidatesByCategory[candidate.PrimaryCategory] = candidates;
+                }
+
+                candidates.Add(candidate);
+            }
+
+            for (int i = 0; i < result.Count; i++)
+            {
+                ItemEntry entry = result[i];
+                if (entry.Icon != null || entry.PrimaryCategory < 0)
+                {
+                    continue;
+                }
+
+                if (!candidatesByCategory.TryGetValue(entry.PrimaryCategory, out List<ItemEntry> candidates) ||
+                    candidates.Count == 0)
+                {
+                    continue;
+                }
+
+                ItemEntry bestCandidate = null;
+                int bestSharedTagCount = 0;
+                for (int candidateIndex = 0; candidateIndex < candidates.Count; candidateIndex++)
+                {
+                    ItemEntry candidate = candidates[candidateIndex];
+                    int sharedTagCount = CountSharedTags(entry, candidate);
+                    if (sharedTagCount > bestSharedTagCount)
+                    {
+                        bestSharedTagCount = sharedTagCount;
+                        bestCandidate = candidate;
+                    }
+                }
+
+                if (bestCandidate == null)
+                {
+                    bestCandidate = candidates[0];
+                }
+
+                entry.Icon = bestCandidate.Icon;
+                representativeIconCount++;
+            }
+
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result[i].Icon == null)
                 {
                     unresolvedIconCount++;
                 }
             }
 
             result.Sort((left, right) => left.Id.CompareTo(right.Id));
-            Debug.Log(
-                "[DuckovItemAdder] Catalog loaded: " + result.Count +
-                " items, display-name fallbacks: " + fallbackNameCount +
-                ", family icons: " + familyIconCount +
-                ", category-icon fallbacks: " + unresolvedIconCount + ".");
+            if (result.Count > 0)
+            {
+                Debug.Log(
+                    "[DuckovItemAdder] Catalog loaded: " + result.Count +
+                    " items, display-name fallbacks: " + fallbackNameCount +
+                    ", family icons: " + familyIconCount +
+                    ", representative icons: " + representativeIconCount +
+                    ", unresolved icons: " + unresolvedIconCount + ".");
+            }
+
             return result;
         }
 
-        public static ItemAdderResult AddItem(int typeId, int quantity)
+        public static ItemAdderResult AddItem(int typeId, int quantity, Sprite resolvedIcon)
         {
             if (CharacterMainControl.Main == null)
             {
@@ -197,6 +272,11 @@ namespace DuckovItemAdder
                     if (item.Stackable && stack > 1)
                     {
                         item.StackCount = stack;
+                    }
+
+                    if (resolvedIcon != null && IsPlaceholderIcon(item.Icon))
+                    {
+                        item.Icon = resolvedIcon;
                     }
 
                     ItemUtilities.SendToPlayer(item, false, true);
@@ -297,7 +377,7 @@ namespace DuckovItemAdder
             return IsPlaceholderIcon(metaData.icon) ? null : metaData.icon;
         }
 
-        private static bool IsPlaceholderIcon(Sprite sprite)
+        internal static bool IsPlaceholderIcon(Sprite sprite)
         {
             return sprite == null ||
                    string.Equals(sprite.name, "cross", StringComparison.OrdinalIgnoreCase);
@@ -421,20 +501,108 @@ namespace DuckovItemAdder
             }
         }
 
-        private static string GetFallbackIconSource(string internalName)
+        private static string[] GetFallbackIconSources(string internalName)
         {
             switch (internalName)
             {
                 case "Muzzle_AR_SIL_2":
-                    return "Muzzle_AR_SIL_1";
+                    return new[] { "Muzzle_AR_SIL_1" };
                 case "Muzzle_SNP_REC_2":
-                    return "Muzzle_SNP_REC_1";
+                    return new[] { "Muzzle_SNP_REC_1" };
                 case "Muzzle_SNP_SIL_2":
                 case "Muzzle_SNP_SIL_3":
-                    return "Muzzle_SNP_SIL_1";
-                default:
-                    return null;
+                    return new[] { "Muzzle_SNP_SIL_1" };
             }
+
+            if (TryGetLegacyAmmoIconTarget(internalName, out string target, out string normalTarget))
+            {
+                if (!string.Equals(target, normalTarget, StringComparison.Ordinal))
+                {
+                    return new[] { target, normalTarget };
+                }
+
+                return new[] { target };
+            }
+
+            return new string[0];
+        }
+
+        private static bool TryGetLegacyAmmoIconTarget(
+            string internalName,
+            out string target,
+            out string normalTarget)
+        {
+            string oldPrefix;
+            string newPrefix;
+
+            if (internalName.StartsWith("Bullet_AR_S_", StringComparison.Ordinal))
+            {
+                oldPrefix = "Bullet_AR_S_";
+                newPrefix = "Bullet_SMG_";
+            }
+            else if (internalName.StartsWith("Bullet_AR_L_", StringComparison.Ordinal))
+            {
+                oldPrefix = "Bullet_AR_L_";
+                newPrefix = "Bullet_BR_";
+            }
+            else if (internalName.StartsWith("Bullet_Sniper_", StringComparison.Ordinal))
+            {
+                oldPrefix = "Bullet_Sniper_";
+                newPrefix = "Bullet_SNP_";
+            }
+            else if (internalName.StartsWith("Bullet_SHOT_", StringComparison.Ordinal))
+            {
+                oldPrefix = "Bullet_SHOT_";
+                newPrefix = "Bullet_SHT_";
+            }
+            else
+            {
+                target = null;
+                normalTarget = null;
+                return false;
+            }
+
+            string suffix = internalName.Substring(oldPrefix.Length);
+            target = newPrefix + suffix;
+            normalTarget = newPrefix + "Normal";
+            return true;
+        }
+
+        private static int FindPrimaryCategory(ItemEntry entry)
+        {
+            for (int i = 1; i < ItemCategories.Definitions.Length; i++)
+            {
+                if (ItemCategories.Definitions[i].Matches(entry))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private static int CountSharedTags(ItemEntry left, ItemEntry right)
+        {
+            if (left == null || right == null || left.TagNames == null || right.TagNames == null)
+            {
+                return 0;
+            }
+
+            int shared = 0;
+            for (int leftIndex = 0; leftIndex < left.TagNames.Length; leftIndex++)
+            {
+                string leftTag = left.TagNames[leftIndex];
+                for (int rightIndex = 0; rightIndex < right.TagNames.Length; rightIndex++)
+                {
+                    if (string.Equals(leftTag, right.TagNames[rightIndex], StringComparison.Ordinal))
+                    {
+                        shared++;
+                        break;
+                    }
+                }
+            }
+
+            return shared;
         }
     }
 }

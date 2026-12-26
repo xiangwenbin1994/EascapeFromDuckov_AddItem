@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Duckov.Utilities;
+using ItemStatsSystem;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -46,6 +47,8 @@ namespace DuckovItemAdder
         private readonly CategoryButtonView[] _categoryButtons;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
         private readonly List<ItemEntry> _filtered = new List<ItemEntry>();
+        private readonly Dictionary<int, ItemEntry> _entriesById = new Dictionary<int, ItemEntry>();
+        private readonly List<PrefabIconPatch> _prefabIconPatches = new List<PrefabIconPatch>();
         private readonly ItemButtonView[] _itemButtons = new ItemButtonView[PageSize];
         private readonly List<Texture2D> _ownedTextures = new List<Texture2D>();
         private readonly List<Sprite> _ownedSprites = new List<Sprite>();
@@ -67,10 +70,16 @@ namespace DuckovItemAdder
         private bool _isOpen;
         private bool _inputBlocked;
         private bool _disposed;
+        private bool _catalogPrepared;
 
         public bool IsOpen
         {
             get { return _isOpen; }
+        }
+
+        public bool CatalogPrepared
+        {
+            get { return _catalogPrepared; }
         }
 
         public ItemAdderWindow()
@@ -141,6 +150,7 @@ namespace DuckovItemAdder
             ClearInputFocus();
             ReleaseGameplayInput();
             _isOpen = false;
+            RestorePrefabIcons();
 
             if (_canvasRoot != null)
             {
@@ -693,6 +703,31 @@ namespace DuckovItemAdder
             return view;
         }
 
+        public bool TryPrepareCatalog()
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+
+            if (!_catalogPrepared)
+            {
+                if (ItemAssetsCollection.Instance == null)
+                {
+                    return false;
+                }
+
+                RefreshCatalog();
+                if (!_catalogPrepared)
+                {
+                    return false;
+                }
+            }
+
+            ApplyPlayerItemIconFixes();
+            return true;
+        }
+
         private void RefreshCatalog()
         {
             try
@@ -700,19 +735,132 @@ namespace DuckovItemAdder
                 List<ItemEntry> loaded = ItemAdderService.LoadCatalog();
                 _items.Clear();
                 _items.AddRange(loaded);
+                _catalogPrepared = _items.Count > 0;
+
+                _entriesById.Clear();
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    _entriesById[_items[i].Id] = _items[i];
+                }
+
+                ApplyPrefabIconFixes();
+                ApplyPlayerItemIconFixes();
+
                 ApplyFilter(_search);
                 SetStatus("已加载 " + _items.Count + " 件物品。", StatusColor);
-                Debug.Log("[DuckovItemAdder] Loaded " + _items.Count + " item entries.");
+                if (_items.Count > 0)
+                {
+                    Debug.Log("[DuckovItemAdder] Loaded " + _items.Count + " item entries.");
+                }
             }
             catch (Exception ex)
             {
                 _items.Clear();
                 _filtered.Clear();
+                _entriesById.Clear();
+                _catalogPrepared = false;
                 _page = 0;
                 RenderPage();
                 SetStatus("读取物品目录失败：" + ex.Message, ErrorColor);
                 Debug.LogException(ex);
             }
+        }
+
+        private void ApplyPrefabIconFixes()
+        {
+            int patched = 0;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                ItemEntry entry = _items[i];
+                if (entry.Icon == null)
+                {
+                    continue;
+                }
+
+                Item prefab;
+                try
+                {
+                    prefab = ItemAssetsCollection.GetPrefab(entry.Id);
+                }
+                catch
+                {
+                    prefab = null;
+                }
+
+                if (prefab == null || !ItemAdderService.IsPlaceholderIcon(prefab.Icon))
+                {
+                    continue;
+                }
+
+                _prefabIconPatches.Add(new PrefabIconPatch
+                {
+                    Prefab = prefab,
+                    OriginalIcon = prefab.Icon
+                });
+                prefab.Icon = entry.Icon;
+                patched++;
+            }
+
+            if (patched > 0)
+            {
+                Debug.Log("[DuckovItemAdder] Applied " + patched + " runtime item icon fixes.");
+            }
+        }
+
+        private void ApplyPlayerItemIconFixes()
+        {
+            if (_entriesById.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                List<Item> items = ItemUtilities.FindAllBelongsToPlayer(item => item != null);
+                if (items == null)
+                {
+                    return;
+                }
+
+                int patched = 0;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    Item item = items[i];
+                    if (item == null || !ItemAdderService.IsPlaceholderIcon(item.Icon))
+                    {
+                        continue;
+                    }
+
+                    if (_entriesById.TryGetValue(item.TypeID, out ItemEntry entry) && entry.Icon != null)
+                    {
+                        item.Icon = entry.Icon;
+                        patched++;
+                    }
+                }
+
+                if (patched > 0)
+                {
+                    Debug.Log("[DuckovItemAdder] Patched " + patched + " existing inventory item icons.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[DuckovItemAdder] Could not inspect player items for icon fixes: " + ex.Message);
+            }
+        }
+
+        private void RestorePrefabIcons()
+        {
+            for (int i = 0; i < _prefabIconPatches.Count; i++)
+            {
+                PrefabIconPatch patch = _prefabIconPatches[i];
+                if (patch.Prefab != null)
+                {
+                    patch.Prefab.Icon = patch.OriginalIcon;
+                }
+            }
+
+            _prefabIconPatches.Clear();
         }
 
         private void ApplyFilter(string search)
@@ -886,7 +1034,7 @@ namespace DuckovItemAdder
 
             try
             {
-                ItemAdderResult result = ItemAdderService.AddItem(entry.Id, quantity);
+                ItemAdderResult result = ItemAdderService.AddItem(entry.Id, quantity, entry.Icon);
                 SetStatus(result.Message, result.Success ? SuccessColor : ErrorColor);
             }
             catch (Exception ex)
@@ -1007,6 +1155,7 @@ namespace DuckovItemAdder
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             Hide();
+            TryPrepareCatalog();
         }
 
         private static void SetTopLeft(RectTransform rectTransform, float x, float y, float width, float height)
@@ -1041,6 +1190,12 @@ namespace DuckovItemAdder
             public Button Button;
             public Image Icon;
             public GameObject SelectedMarker;
+        }
+
+        private sealed class PrefabIconPatch
+        {
+            public Item Prefab;
+            public Sprite OriginalIcon;
         }
     }
 }

@@ -8,6 +8,7 @@ namespace DuckovItemAdder
     {
         private ItemAdderWindow _window;
         private bool _shutdown = true;
+        private float _nextCatalogAttempt;
 
         protected override void OnAfterSetup()
         {
@@ -17,6 +18,7 @@ namespace DuckovItemAdder
             try
             {
                 _window = new ItemAdderWindow();
+                _window.TryPrepareCatalog();
                 Debug.Log("[DuckovItemAdder] Ready. Press F3 while a save is loaded.");
             }
             catch (Exception ex)
@@ -36,6 +38,12 @@ namespace DuckovItemAdder
             if (_shutdown || _window == null)
             {
                 return;
+            }
+
+            if (!_window.CatalogPrepared && Time.unscaledTime >= _nextCatalogAttempt)
+            {
+                _nextCatalogAttempt = Time.unscaledTime + 1f;
+                _window.TryPrepareCatalog();
             }
 
             Keyboard keyboard = Keyboard.current;
