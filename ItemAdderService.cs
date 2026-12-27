@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Duckov.Utilities;
 using ItemStatsSystem;
+using ItemStatsSystem.Items;
 using UnityEngine;
 
 namespace DuckovItemAdder
@@ -297,6 +298,78 @@ namespace DuckovItemAdder
 
             Debug.Log("[DuckovItemAdder] Added " + added + " x " + displayName + " (id " + typeId + ").");
             return new ItemAdderResult(true, "已添加 " + displayName + " ×" + added + "（优先背包，满则仓库）。");
+        }
+
+        public static List<PresetItemData> CaptureCurrentLoadout()
+        {
+            CharacterMainControl main = CharacterMainControl.Main;
+            if (main == null)
+            {
+                throw new InvalidOperationException("当前没有可用的玩家角色，请先进入存档。");
+            }
+
+            Item characterItem = main.CharacterItem;
+            if (characterItem == null)
+            {
+                throw new InvalidOperationException("当前角色数据尚未初始化。");
+            }
+
+            var totals = new Dictionary<int, int>();
+            var seenItems = new HashSet<Item>();
+
+            Inventory backpack = characterItem.Inventory;
+            if (backpack != null)
+            {
+                foreach (Item item in backpack)
+                {
+                    AddToLoadout(item, totals, seenItems);
+                }
+            }
+
+            if (characterItem.Slots != null)
+            {
+                foreach (Slot slot in characterItem.Slots)
+                {
+                    if (slot != null)
+                    {
+                        AddToLoadout(slot.Content, totals, seenItems);
+                    }
+                }
+            }
+
+            var result = new List<PresetItemData>(totals.Count);
+            foreach (KeyValuePair<int, int> pair in totals)
+            {
+                result.Add(new PresetItemData
+                {
+                    itemId = pair.Key,
+                    count = pair.Value
+                });
+            }
+
+            result.Sort((left, right) => left.itemId.CompareTo(right.itemId));
+            return result;
+        }
+
+        private static void AddToLoadout(
+            Item item,
+            Dictionary<int, int> totals,
+            HashSet<Item> seenItems)
+        {
+            if (item == null || item.TypeID <= 0 || !seenItems.Add(item))
+            {
+                return;
+            }
+
+            int count = item.Stackable ? Math.Max(1, item.StackCount) : 1;
+            if (totals.TryGetValue(item.TypeID, out int existing))
+            {
+                totals[item.TypeID] = Math.Min(ItemPresetStore.MaxItemCount, existing + count);
+            }
+            else
+            {
+                totals[item.TypeID] = Math.Min(ItemPresetStore.MaxItemCount, count);
+            }
         }
 
         private static string ResolveDisplayName(

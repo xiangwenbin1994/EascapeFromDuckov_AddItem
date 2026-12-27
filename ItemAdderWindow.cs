@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using Duckov.Utilities;
 using ItemStatsSystem;
 using TMPro;
@@ -41,11 +43,15 @@ namespace DuckovItemAdder
         private static readonly Color ErrorColor = new Color(1f, 0.62f, 0.52f, 1f);
         private static readonly Color InputBackground = new Color(0.11f, 0.14f, 0.12f, 1f);
         private static readonly Color SelectedCategoryColor = new Color(0.95f, 0.78f, 0.33f, 1f);
+        private static readonly Color PresetRowNormalColor = new Color(0.12f, 0.16f, 0.14f, 1f);
+        private static readonly Color PresetRowSelectedColor = new Color(0.19f, 0.25f, 0.20f, 1f);
 
         private readonly TMP_FontAsset _font;
         private readonly Sprite _fallbackIcon;
         private readonly ItemCategory[] _categories;
         private readonly CategoryButtonView[] _categoryButtons;
+        private readonly PresetRowView[] _presetRows = new PresetRowView[ItemPresetStore.SlotCount];
+        private readonly ItemPresetStore _presetStore;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
         private readonly List<ItemEntry> _filtered = new List<ItemEntry>();
         private readonly Dictionary<int, ItemEntry> _entriesById = new Dictionary<int, ItemEntry>();
@@ -57,6 +63,7 @@ namespace DuckovItemAdder
 
         private GameObject _canvasRoot;
         private GameObject _panel;
+        private GameObject _presetPanel;
         private GameObject _ownedEventSystem;
         private TMP_InputField _searchInput;
         private TMP_InputField _quantityInput;
@@ -65,9 +72,17 @@ namespace DuckovItemAdder
         private TextMeshProUGUI _countText;
         private Button _prevButton;
         private Button _nextButton;
+        private Button _presetSaveButton;
+        private Button _presetAddButton;
+        private Button _presetClearButton;
+        private TextMeshProUGUI _presetSaveLabel;
+        private TextMeshProUGUI _presetAddLabel;
+        private TextMeshProUGUI _presetClearLabel;
+        private TextMeshProUGUI _presetStatusText;
 
         private string _search = string.Empty;
         private int _selectedCategory;
+        private int _selectedPreset;
         private int _page;
         private bool _isOpen;
         private bool _inputBlocked;
@@ -86,6 +101,8 @@ namespace DuckovItemAdder
             _font = ResolveFont();
             _fallbackIcon = ResolveFallbackIcon();
             BuildUi();
+            _presetStore = new ItemPresetStore();
+            BuildPresetUi();
             SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
@@ -109,6 +126,11 @@ namespace DuckovItemAdder
             }
 
             EnsureEventSystem();
+            if (_presetPanel != null)
+            {
+                _presetPanel.SetActive(false);
+            }
+
             _panel.SetActive(true);
             _isOpen = true;
             BlockGameplayInput();
@@ -133,6 +155,11 @@ namespace DuckovItemAdder
             if (_panel != null)
             {
                 _panel.SetActive(false);
+            }
+
+            if (_presetPanel != null)
+            {
+                _presetPanel.SetActive(false);
             }
         }
 
@@ -261,6 +288,9 @@ namespace DuckovItemAdder
             Button closeButton = CreateButton("CloseButton", panelGo.transform, 1216f, 6f, 48f, 48f, "×", 28f, TitleColor);
             closeButton.onClick.AddListener(Hide);
 
+            Button presetButton = CreateButton("PresetButton", panelGo.transform, 1024f, 8f, 172f, 44f, "物品配置", 15f, BodyTextColor);
+            presetButton.onClick.AddListener(OpenPresetView);
+
             BuildCategoryBar(panelGo.transform);
 
             _searchInput = CreateInputField(
@@ -308,6 +338,544 @@ namespace DuckovItemAdder
 
             RenderPage();
             UpdateCategorySelection();
+        }
+
+        private void BuildPresetUi()
+        {
+            if (_canvasRoot == null)
+            {
+                return;
+            }
+
+            var panelGo = new GameObject("PresetPanel", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            panelGo.transform.SetParent(_canvasRoot.transform, false);
+            _presetPanel = panelGo;
+
+            RectTransform panelRect = panelGo.GetComponent<RectTransform>();
+            panelRect.anchorMin = new Vector2(0.5f, 0.5f);
+            panelRect.anchorMax = new Vector2(0.5f, 0.5f);
+            panelRect.pivot = new Vector2(0.5f, 0.5f);
+            panelRect.anchoredPosition = Vector2.zero;
+            panelRect.sizeDelta = new Vector2(PanelWidth, PanelHeight);
+
+            Image panelImage = panelGo.GetComponent<Image>();
+            panelImage.color = PanelColor;
+            panelImage.raycastTarget = true;
+            panelGo.SetActive(false);
+
+            CreateText("PresetTitle", panelGo.transform, 24f, 8f, 190f, 44f, "物品配置", 28f, TitleColor, TextAlignmentOptions.MidlineLeft);
+            CreateText("PresetHint", panelGo.transform, 224f, 18f, 760f, 24f, "最多保存 5 套 · 记录背包格子与已装备物品", 15f, MutedTextColor, TextAlignmentOptions.MidlineLeft);
+
+            Button backButton = CreateButton("PresetBackButton", panelGo.transform, 992f, 6f, 202f, 48f, "返回物品列表", 14f, BodyTextColor);
+            backButton.onClick.AddListener(ReturnToItemView);
+
+            Button closeButton = CreateButton("PresetCloseButton", panelGo.transform, 1216f, 6f, 48f, 48f, "×", 28f, TitleColor);
+            closeButton.onClick.AddListener(Hide);
+
+            for (int i = 0; i < ItemPresetStore.SlotCount; i++)
+            {
+                float y = 82f + i * 96f;
+                Button rowButton = CreateButton("PresetRow" + i, panelGo.transform, 24f, y, 1232f, 84f, null, 0f, BodyTextColor);
+
+                var selectedBarGo = new GameObject("SelectedBar", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                selectedBarGo.transform.SetParent(rowButton.transform, false);
+                SetTopLeft(selectedBarGo.GetComponent<RectTransform>(), 0f, 0f, 5f, 84f);
+                Image selectedBar = selectedBarGo.GetComponent<Image>();
+                selectedBar.color = SelectedCategoryColor;
+                selectedBar.raycastTarget = false;
+
+                TextMeshProUGUI nameText = CreateText(
+                    "PresetName", rowButton.transform, 18f, 6f, 150f, 30f, "配置 " + (i + 1),
+                    20f, TitleColor, TextAlignmentOptions.MidlineLeft);
+                TextMeshProUGUI summaryText = CreateText(
+                    "PresetSummary", rowButton.transform, 174f, 6f, 1030f, 30f, string.Empty,
+                    16f, BodyTextColor, TextAlignmentOptions.MidlineLeft);
+                summaryText.overflowMode = TextOverflowModes.Ellipsis;
+                TextMeshProUGUI metaText = CreateText(
+                    "PresetMeta", rowButton.transform, 174f, 42f, 1030f, 22f, string.Empty,
+                    13f, MutedTextColor, TextAlignmentOptions.MidlineLeft);
+
+                int capturedIndex = i;
+                rowButton.onClick.AddListener(() => SelectPreset(capturedIndex));
+
+                _presetRows[i] = new PresetRowView
+                {
+                    Button = rowButton,
+                    SelectedBar = selectedBarGo,
+                    Name = nameText,
+                    Summary = summaryText,
+                    Meta = metaText
+                };
+            }
+
+            _presetSaveButton = CreateButton(
+                "PresetSaveButton", panelGo.transform, 24f, 574f, 360f, 48f,
+                "保存当前配置", 15f, BodyTextColor);
+            _presetSaveButton.onClick.AddListener(OnPresetSaveClicked);
+            _presetSaveLabel = _presetSaveButton.GetComponentInChildren<TextMeshProUGUI>();
+
+            _presetAddButton = CreateButton(
+                "PresetAddButton", panelGo.transform, 398f, 574f, 300f, 48f,
+                "添加整套配置", 15f, BodyTextColor);
+            _presetAddButton.onClick.AddListener(OnPresetAddClicked);
+            _presetAddLabel = _presetAddButton.GetComponentInChildren<TextMeshProUGUI>();
+
+            _presetClearButton = CreateButton(
+                "PresetClearButton", panelGo.transform, 712f, 574f, 240f, 48f,
+                "清空所选配置", 15f, BodyTextColor);
+            _presetClearButton.onClick.AddListener(OnPresetClearClicked);
+            _presetClearLabel = _presetClearButton.GetComponentInChildren<TextMeshProUGUI>();
+
+            _presetStatusText = CreateText(
+                "PresetStatus", panelGo.transform, 24f, 636f, 1232f, 40f,
+                "选择一套配置，或保存当前配置。", 16f, StatusColor, TextAlignmentOptions.MidlineLeft);
+
+            CreateText(
+                "PresetFooter1", panelGo.transform, 24f, 692f, 1232f, 26f,
+                "保存范围：背包格子 + 已装备物品（不包含仓库）。", 13f, MutedTextColor, TextAlignmentOptions.MidlineLeft);
+            CreateText(
+                "PresetFooter2", panelGo.transform, 24f, 722f, 1232f, 26f,
+                "套装按物品类型和数量记录，添加时放入背包 / 仓库，不会自动穿戴。", 13f, MutedTextColor, TextAlignmentOptions.MidlineLeft);
+
+            RefreshPresetView();
+        }
+
+        private void OpenPresetView()
+        {
+            if (_disposed || _presetPanel == null)
+            {
+                return;
+            }
+
+            ClearInputFocus();
+            _panel.SetActive(false);
+            _presetPanel.SetActive(true);
+            _selectedPreset = Mathf.Clamp(_selectedPreset, 0, ItemPresetStore.SlotCount - 1);
+            RefreshPresetView();
+            SetPresetStatus("选择一套配置，或点击“保存当前配置”保存当前背包与已装备物品。", StatusColor);
+            Debug.Log("[DuckovItemAdder] Preset view opened.");
+        }
+
+        private void ReturnToItemView()
+        {
+            if (_disposed || _presetPanel == null || _panel == null)
+            {
+                return;
+            }
+
+            ClearInputFocus();
+            _presetPanel.SetActive(false);
+            _panel.SetActive(true);
+        }
+
+        private void SelectPreset(int index)
+        {
+            if (index < 0 || index >= ItemPresetStore.SlotCount)
+            {
+                return;
+            }
+
+            _selectedPreset = index;
+            RefreshPresetView();
+            SetPresetStatus("已选择 " + GetPresetSlot(_selectedPreset).name + "。", StatusColor);
+        }
+
+        private void RefreshPresetView()
+        {
+            if (_presetStore == null || _presetRows[0] == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < ItemPresetStore.SlotCount; i++)
+            {
+                PresetRowView row = _presetRows[i];
+                PresetSlotData slot = _presetStore.Slots[i];
+                bool hasItems = slot != null && slot.items != null && slot.items.Count > 0;
+                string slotName = slot != null && !string.IsNullOrWhiteSpace(slot.name) ? slot.name : "配置 " + (i + 1);
+
+                row.Name.text = slotName;
+                row.Summary.text = hasItems ? BuildPresetSummary(slot) : "（空）选择后点击“保存当前配置”";
+
+                if (hasItems)
+                {
+                    int totalCount = 0;
+                    for (int itemIndex = 0; itemIndex < slot.items.Count; itemIndex++)
+                    {
+                        PresetItemData item = slot.items[itemIndex];
+                        if (item != null && item.count > 0)
+                        {
+                            totalCount += item.count;
+                        }
+                    }
+
+                    string meta = slot.items.Count + " 种 · 共 " + totalCount + " 件";
+                    string savedTime = FormatPresetTime(slot.savedAtUtc);
+                    if (!string.IsNullOrEmpty(savedTime))
+                    {
+                        meta += " · 保存于 " + savedTime;
+                    }
+
+                    row.Meta.text = meta;
+                }
+                else
+                {
+                    row.Meta.text = "尚未保存";
+                }
+
+                ApplyPresetRowSelection(row, i == _selectedPreset);
+            }
+
+            PresetSlotData selected = GetPresetSlot(_selectedPreset);
+            string selectedName = !string.IsNullOrWhiteSpace(selected?.name)
+                ? selected.name
+                : "配置 " + (_selectedPreset + 1);
+            bool selectedHasItems = selected != null && selected.items != null && selected.items.Count > 0;
+
+            if (_presetSaveLabel != null)
+            {
+                _presetSaveLabel.text = (selectedHasItems ? "覆盖保存到 " : "保存当前配置到 ") + selectedName;
+            }
+
+            if (_presetAddLabel != null)
+            {
+                _presetAddLabel.text = selectedHasItems ? "添加 " + selectedName + " 整套" : "添加 " + selectedName + "（空）";
+            }
+
+            if (_presetClearLabel != null)
+            {
+                _presetClearLabel.text = "清空 " + selectedName;
+            }
+
+            if (_presetAddButton != null)
+            {
+                _presetAddButton.interactable = selectedHasItems;
+            }
+
+            if (_presetClearButton != null)
+            {
+                _presetClearButton.interactable = selectedHasItems;
+            }
+        }
+
+        private static void ApplyPresetRowSelection(PresetRowView row, bool selected)
+        {
+            if (row == null)
+            {
+                return;
+            }
+
+            if (row.SelectedBar != null)
+            {
+                row.SelectedBar.SetActive(selected);
+            }
+
+            if (row.Button != null)
+            {
+                ColorBlock colors = row.Button.colors;
+                colors.normalColor = selected ? PresetRowSelectedColor : PresetRowNormalColor;
+                colors.highlightedColor = selected
+                    ? new Color(0.24f, 0.32f, 0.25f, 1f)
+                    : new Color(0.22f, 0.30f, 0.24f, 1f);
+                colors.pressedColor = selected
+                    ? new Color(0.14f, 0.20f, 0.15f, 1f)
+                    : new Color(0.09f, 0.13f, 0.10f, 1f);
+                colors.selectedColor = colors.normalColor;
+                row.Button.colors = colors;
+            }
+        }
+
+        private string BuildPresetSummary(PresetSlotData slot)
+        {
+            if (slot == null || slot.items == null || slot.items.Count == 0)
+            {
+                return "（空）";
+            }
+
+            var builder = new StringBuilder();
+            int shown = 0;
+            for (int i = 0; i < slot.items.Count; i++)
+            {
+                PresetItemData item = slot.items[i];
+                if (item == null || item.count <= 0)
+                {
+                    continue;
+                }
+
+                if (shown > 0)
+                {
+                    builder.Append("、");
+                }
+
+                builder.Append(GetPresetItemName(item.itemId));
+                if (item.count > 1)
+                {
+                    builder.Append(" ×").Append(item.count);
+                }
+
+                shown++;
+                if (shown >= 6)
+                {
+                    if (i < slot.items.Count - 1)
+                    {
+                        builder.Append(" 等共 ").Append(slot.items.Count).Append(" 种");
+                    }
+
+                    break;
+                }
+            }
+
+            return builder.Length == 0 ? "（空）" : builder.ToString();
+        }
+
+        private string GetPresetItemName(int itemId)
+        {
+            if (_entriesById.TryGetValue(itemId, out ItemEntry entry) &&
+                entry != null &&
+                !string.IsNullOrEmpty(entry.DisplayName))
+            {
+                return entry.DisplayName;
+            }
+
+            return "物品 #" + itemId;
+        }
+
+        private PresetSlotData GetPresetSlot(int index)
+        {
+            if (_presetStore == null || index < 0 || index >= _presetStore.Slots.Count)
+            {
+                return null;
+            }
+
+            return _presetStore.Slots[index];
+        }
+
+        private static string FormatPresetTime(string savedAtUtc)
+        {
+            if (string.IsNullOrEmpty(savedAtUtc))
+            {
+                return string.Empty;
+            }
+
+            if (DateTimeOffset.TryParse(
+                    savedAtUtc,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out DateTimeOffset savedAt))
+            {
+                return savedAt.ToLocalTime().ToString("MM-dd HH:mm");
+            }
+
+            return string.Empty;
+        }
+
+        private void SetPresetStatus(string message, Color color)
+        {
+            if (_presetStatusText == null)
+            {
+                return;
+            }
+
+            _presetStatusText.text = message ?? string.Empty;
+            _presetStatusText.color = color;
+        }
+
+        private void OnPresetSaveClicked()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            try
+            {
+                List<PresetItemData> captured = ItemAdderService.CaptureCurrentLoadout();
+                if (captured.Count == 0)
+                {
+                    SetPresetStatus("当前背包格子与已装备栏里没有物品，未保存。", ErrorColor);
+                    return;
+                }
+
+                if (!_presetStore.ReplaceSlot(_selectedPreset, captured, out string error))
+                {
+                    SetPresetStatus(error, ErrorColor);
+                    return;
+                }
+
+                PresetSlotData slot = GetPresetSlot(_selectedPreset);
+                int totalCount = 0;
+                for (int i = 0; i < slot.items.Count; i++)
+                {
+                    totalCount += slot.items[i].count;
+                }
+
+                RefreshPresetView();
+                SetPresetStatus(
+                    "已保存到 " + slot.name + "：" + slot.items.Count + " 种，共 " + totalCount + " 件。",
+                    SuccessColor);
+                Debug.Log(
+                    "[DuckovItemAdder] Saved preset " + (_selectedPreset + 1) +
+                    ": " + slot.items.Count + " item types, " + totalCount + " items.");
+            }
+            catch (Exception ex)
+            {
+                SetPresetStatus("保存当前配置失败：" + ex.Message, ErrorColor);
+                Debug.LogException(ex);
+            }
+        }
+
+        private void OnPresetAddClicked()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            PresetSlotData slot = GetPresetSlot(_selectedPreset);
+            if (slot == null || slot.items == null || slot.items.Count == 0)
+            {
+                SetPresetStatus("所选配置为空。", ErrorColor);
+                return;
+            }
+
+            if (CharacterMainControl.Main == null)
+            {
+                SetPresetStatus("当前没有可用的玩家角色，请先进入存档。", ErrorColor);
+                return;
+            }
+
+            try
+            {
+                int addedTypes = 0;
+                int addedTotal = 0;
+                int failedTypes = 0;
+                string firstError = null;
+
+                for (int i = 0; i < slot.items.Count; i++)
+                {
+                    PresetItemData presetItem = slot.items[i];
+                    if (presetItem == null || presetItem.itemId <= 0 || presetItem.count <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (!_entriesById.TryGetValue(presetItem.itemId, out ItemEntry entry))
+                    {
+                        failedTypes++;
+                        if (firstError == null)
+                        {
+                            firstError = "物品目录中找不到 ID " + presetItem.itemId + "。";
+                        }
+
+                        continue;
+                    }
+
+                    if (entry.Icon != null)
+                    {
+                        PatchItemPrefabIcon(presetItem.itemId, entry.Icon);
+                    }
+
+                    int remaining = presetItem.count;
+                    bool typeSucceeded = true;
+                    while (remaining > 0)
+                    {
+                        int chunk = Math.Min(remaining, ItemAdderService.MaxQuantity);
+                        ItemAdderResult result = null;
+                        try
+                        {
+                            result = ItemAdderService.AddItem(presetItem.itemId, chunk, entry.Icon);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogException(ex);
+                            firstError = firstError ?? ex.Message;
+                        }
+
+                        if (result == null || !result.Success)
+                        {
+                            typeSucceeded = false;
+                            if (result != null && !string.IsNullOrEmpty(result.Message))
+                            {
+                                firstError = firstError ?? result.Message;
+                            }
+
+                            break;
+                        }
+
+                        remaining -= chunk;
+                        addedTotal += chunk;
+                    }
+
+                    if (typeSucceeded)
+                    {
+                        addedTypes++;
+                    }
+                    else
+                    {
+                        failedTypes++;
+                    }
+                }
+
+                if (failedTypes == 0)
+                {
+                    SetPresetStatus(
+                        "已添加 " + slot.name + "：" + addedTypes + " 种，共 " + addedTotal + " 件。",
+                        SuccessColor);
+                    Debug.Log(
+                        "[DuckovItemAdder] Added preset " + (_selectedPreset + 1) +
+                        ": " + addedTypes + " item types, " + addedTotal + " items.");
+                }
+                else if (addedTypes > 0)
+                {
+                    SetPresetStatus(
+                        "已添加 " + slot.name + " 的 " + addedTypes + " 种 / " + addedTotal +
+                        " 件，另有 " + failedTypes + " 种失败。",
+                        ErrorColor);
+                    Debug.LogWarning(
+                        "[DuckovItemAdder] Preset " + (_selectedPreset + 1) + " partially added: " +
+                        addedTypes + " types OK, " + failedTypes + " types failed. " +
+                        (firstError ?? string.Empty));
+                }
+                else
+                {
+                    SetPresetStatus(
+                        "添加 " + slot.name + " 失败：" + (firstError ?? "未知错误"),
+                        ErrorColor);
+                    Debug.LogWarning(
+                        "[DuckovItemAdder] Preset " + (_selectedPreset + 1) +
+                        " add failed: " + (firstError ?? "unknown error"));
+                }
+            }
+            catch (Exception ex)
+            {
+                SetPresetStatus("添加整套配置失败：" + ex.Message, ErrorColor);
+                Debug.LogException(ex);
+            }
+        }
+
+        private void OnPresetClearClicked()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            PresetSlotData slot = GetPresetSlot(_selectedPreset);
+            if (slot == null || slot.items == null || slot.items.Count == 0)
+            {
+                SetPresetStatus("所选配置已经是空的。", StatusColor);
+                return;
+            }
+
+            if (!_presetStore.ClearSlot(_selectedPreset, out string error))
+            {
+                SetPresetStatus(error, ErrorColor);
+                return;
+            }
+
+            Debug.Log("[DuckovItemAdder] Cleared preset " + (_selectedPreset + 1) + ".");
+            RefreshPresetView();
+            SetPresetStatus("已清空 " + slot.name + "。", StatusColor);
         }
 
         private void BuildCategoryBar(Transform parent)
@@ -718,6 +1286,7 @@ namespace DuckovItemAdder
                 }
 
                 ApplyPlayerItemIconFixes();
+                RefreshPresetView();
 
                 ApplyFilter(_search);
                 SetStatus("已加载 " + _items.Count + " 件物品。", StatusColor);
@@ -1053,14 +1622,14 @@ namespace DuckovItemAdder
 
         private void BlockGameplayInput()
         {
-            if (_inputBlocked || _panel == null)
+            if (_inputBlocked || _canvasRoot == null)
             {
                 return;
             }
 
             try
             {
-                InputManager.DisableInput(_panel);
+                InputManager.DisableInput(_canvasRoot);
                 _inputBlocked = true;
             }
             catch (Exception ex)
@@ -1078,7 +1647,10 @@ namespace DuckovItemAdder
 
             try
             {
-                InputManager.ActiveInput(_panel);
+                if (_canvasRoot != null)
+                {
+                    InputManager.ActiveInput(_canvasRoot);
+                }
             }
             catch (Exception ex)
             {
@@ -1269,6 +1841,15 @@ namespace DuckovItemAdder
             public Button Button;
             public Image Icon;
             public GameObject SelectedMarker;
+        }
+
+        private sealed class PresetRowView
+        {
+            public Button Button;
+            public GameObject SelectedBar;
+            public TextMeshProUGUI Name;
+            public TextMeshProUGUI Summary;
+            public TextMeshProUGUI Meta;
         }
 
         private sealed class PrefabIconPatch
