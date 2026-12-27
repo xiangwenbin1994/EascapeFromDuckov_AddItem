@@ -56,6 +56,7 @@ namespace DuckovItemAdder
         private readonly List<ItemEntry> _filtered = new List<ItemEntry>();
         private readonly Dictionary<int, ItemEntry> _entriesById = new Dictionary<int, ItemEntry>();
         private readonly Dictionary<int, PrefabIconPatch> _prefabIconPatches = new Dictionary<int, PrefabIconPatch>();
+        private readonly List<MetadataIconPatch> _metadataIconPatches = new List<MetadataIconPatch>();
         private readonly List<InputAction> _suspendedGameActions = new List<InputAction>();
         private readonly ItemButtonView[] _itemButtons = new ItemButtonView[PageSize];
         private readonly List<Texture2D> _ownedTextures = new List<Texture2D>();
@@ -177,6 +178,7 @@ namespace DuckovItemAdder
             ReleaseGameplayInput();
             ResumeGameKeyboardInput();
             RestorePrefabIcons();
+            RestoreMetadataIcons();
             _isOpen = false;
 
             if (_canvasRoot != null)
@@ -1285,6 +1287,7 @@ namespace DuckovItemAdder
                     _entriesById[_items[i].Id] = _items[i];
                 }
 
+                ApplyMetadataIconFixes();
                 ApplyPlayerItemIconFixes();
                 RefreshPresetView();
 
@@ -1307,6 +1310,59 @@ namespace DuckovItemAdder
             }
         }
 
+        private void ApplyMetadataIconFixes()
+        {
+            try
+            {
+                ItemAssetsCollection collection = ItemAssetsCollection.Instance;
+                if (collection == null || collection.entries == null)
+                {
+                    return;
+                }
+
+                int patched = 0;
+                for (int i = 0; i < collection.entries.Count; i++)
+                {
+                    ItemAssetsCollection.Entry entry = collection.entries[i];
+                    if (entry == null)
+                    {
+                        continue;
+                    }
+
+                    int typeId = entry.typeID > 0 ? entry.typeID : entry.metaData.id;
+                    if (typeId <= 0 || !_entriesById.TryGetValue(typeId, out ItemEntry resolved) ||
+                        resolved.Icon == null)
+                    {
+                        continue;
+                    }
+
+                    ItemMetaData metadata = entry.metaData;
+                    if (!ItemAdderService.IsPlaceholderIcon(metadata.icon))
+                    {
+                        continue;
+                    }
+
+                    _metadataIconPatches.Add(new MetadataIconPatch
+                    {
+                        Entry = entry,
+                        OriginalIcon = metadata.icon
+                    });
+                    metadata.icon = resolved.Icon;
+                    entry.metaData = metadata;
+                    patched++;
+                }
+
+                if (patched > 0)
+                {
+                    Debug.Log("[DuckovItemAdder] Patched " + patched + " item metadata icons.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[DuckovItemAdder] Could not patch item metadata icons: " + ex.Message);
+            }
+        }
+
         private void ApplyPlayerItemIconFixes()
         {
             if (_entriesById.Count == 0)
@@ -1316,10 +1372,28 @@ namespace DuckovItemAdder
 
             try
             {
-                List<Item> items = ItemUtilities.FindAllBelongsToPlayer(item => item != null);
-                if (items == null)
+                var items = new List<Item>();
+                var seen = new HashSet<Item>();
+
+                // Top-level items in the backpack, storage and pet inventory.
+                List<Item> owned = ItemUtilities.FindAllBelongsToPlayer(item => item != null);
+                if (owned != null)
                 {
-                    return;
+                    for (int i = 0; i < owned.Count; i++)
+                    {
+                        CollectItemTree(owned[i], items, seen);
+                    }
+                }
+
+                // Equipped items and their child items: installed weapon parts, container contents, etc.
+                CharacterMainControl main = CharacterMainControl.Main;
+                if (main != null)
+                {
+                    Item characterItem = main.CharacterItem;
+                    if (characterItem != null)
+                    {
+                        CollectItemChildren(characterItem, items, seen);
+                    }
                 }
 
                 int patched = 0;
@@ -1353,7 +1427,7 @@ namespace DuckovItemAdder
                 {
                     Debug.Log(
                         "[DuckovItemAdder] Patched " + patched +
-                        " existing inventory item icons and " +
+                        " existing player item icons and " +
                         prefabsPatched + " item prefabs.");
                 }
             }
@@ -1361,6 +1435,64 @@ namespace DuckovItemAdder
             {
                 Debug.LogWarning("[DuckovItemAdder] Could not inspect player items for icon fixes: " + ex.Message);
             }
+        }
+
+        private static void CollectItemTree(Item item, List<Item> result, HashSet<Item> seen)
+        {
+            if (item == null || !seen.Add(item))
+            {
+                return;
+            }
+
+            result.Add(item);
+            CollectItemChildren(item, result, seen);
+        }
+
+        private static void CollectItemChildren(Item item, List<Item> result, HashSet<Item> seen)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            Inventory inventory = item.Inventory;
+            if (inventory != null)
+            {
+                foreach (Item child in inventory)
+                {
+                    CollectItemTree(child, result, seen);
+                }
+            }
+
+            var slots = item.Slots;
+            if (slots != null)
+            {
+                foreach (var slot in slots)
+                {
+                    if (slot != null)
+                    {
+                        CollectItemTree(slot.Content, result, seen);
+                    }
+                }
+            }
+        }
+
+        private void RestoreMetadataIcons()
+        {
+            for (int i = 0; i < _metadataIconPatches.Count; i++)
+            {
+                MetadataIconPatch patch = _metadataIconPatches[i];
+                if (patch == null || patch.Entry == null)
+                {
+                    continue;
+                }
+
+                ItemMetaData metadata = patch.Entry.metaData;
+                metadata.icon = patch.OriginalIcon;
+                patch.Entry.metaData = metadata;
+            }
+
+            _metadataIconPatches.Clear();
         }
 
         private void ApplyFilter(string search)
@@ -1855,6 +1987,12 @@ namespace DuckovItemAdder
         private sealed class PrefabIconPatch
         {
             public Item Prefab;
+            public Sprite OriginalIcon;
+        }
+
+        private sealed class MetadataIconPatch
+        {
+            public ItemAssetsCollection.Entry Entry;
             public Sprite OriginalIcon;
         }
     }
