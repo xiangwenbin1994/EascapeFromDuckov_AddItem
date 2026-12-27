@@ -6,6 +6,7 @@ using ItemStatsSystem;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -48,6 +49,8 @@ namespace DuckovItemAdder
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
         private readonly List<ItemEntry> _filtered = new List<ItemEntry>();
         private readonly Dictionary<int, ItemEntry> _entriesById = new Dictionary<int, ItemEntry>();
+        private readonly Dictionary<int, PrefabIconPatch> _prefabIconPatches = new Dictionary<int, PrefabIconPatch>();
+        private readonly List<InputAction> _suspendedGameActions = new List<InputAction>();
         private readonly ItemButtonView[] _itemButtons = new ItemButtonView[PageSize];
         private readonly List<Texture2D> _ownedTextures = new List<Texture2D>();
         private readonly List<Sprite> _ownedSprites = new List<Sprite>();
@@ -68,6 +71,7 @@ namespace DuckovItemAdder
         private int _page;
         private bool _isOpen;
         private bool _inputBlocked;
+        private bool _gameInputSuspended;
         private bool _disposed;
 
         public bool IsOpen
@@ -108,6 +112,7 @@ namespace DuckovItemAdder
             _panel.SetActive(true);
             _isOpen = true;
             BlockGameplayInput();
+            SuspendGameKeyboardInput();
             Debug.Log("[DuckovItemAdder] Panel opened.");
             RefreshCatalog();
         }
@@ -121,6 +126,7 @@ namespace DuckovItemAdder
 
             ClearInputFocus();
             ReleaseGameplayInput();
+            ResumeGameKeyboardInput();
             _isOpen = false;
             Debug.Log("[DuckovItemAdder] Panel closed.");
 
@@ -142,6 +148,8 @@ namespace DuckovItemAdder
 
             ClearInputFocus();
             ReleaseGameplayInput();
+            ResumeGameKeyboardInput();
+            RestorePrefabIcons();
             _isOpen = false;
 
             if (_canvasRoot != null)
@@ -746,24 +754,38 @@ namespace DuckovItemAdder
                 }
 
                 int patched = 0;
+                int prefabsPatched = 0;
                 for (int i = 0; i < items.Count; i++)
                 {
                     Item item = items[i];
-                    if (item == null || !ItemAdderService.IsPlaceholderIcon(item.Icon))
+                    if (item == null)
                     {
                         continue;
                     }
 
-                    if (_entriesById.TryGetValue(item.TypeID, out ItemEntry entry) && entry.Icon != null)
+                    if (!_entriesById.TryGetValue(item.TypeID, out ItemEntry entry) || entry.Icon == null)
+                    {
+                        continue;
+                    }
+
+                    if (ItemAdderService.IsPlaceholderIcon(item.Icon))
                     {
                         item.Icon = entry.Icon;
                         patched++;
                     }
+
+                    if (PatchItemPrefabIcon(item.TypeID, entry.Icon))
+                    {
+                        prefabsPatched++;
+                    }
                 }
 
-                if (patched > 0)
+                if (patched > 0 || prefabsPatched > 0)
                 {
-                    Debug.Log("[DuckovItemAdder] Patched " + patched + " existing inventory item icons.");
+                    Debug.Log(
+                        "[DuckovItemAdder] Patched " + patched +
+                        " existing inventory item icons and " +
+                        prefabsPatched + " item prefabs.");
                 }
             }
             catch (Exception ex)
@@ -943,6 +965,11 @@ namespace DuckovItemAdder
 
             try
             {
+                if (PatchItemPrefabIcon(entry.Id, entry.Icon))
+                {
+                    Debug.Log("[DuckovItemAdder] Patched item prefab icon for id " + entry.Id + ".");
+                }
+
                 ItemAdderResult result = ItemAdderService.AddItem(entry.Id, quantity, entry.Icon);
                 SetStatus(result.Message, result.Success ? SuccessColor : ErrorColor);
             }
@@ -1061,6 +1088,150 @@ namespace DuckovItemAdder
             _inputBlocked = false;
         }
 
+        private void SuspendGameKeyboardInput()
+        {
+            if (_gameInputSuspended)
+            {
+                return;
+            }
+
+            try
+            {
+                PlayerInput mainInput = GameManager.MainPlayerInput;
+                if (mainInput == null || mainInput.actions == null)
+                {
+                    Debug.LogWarning("[DuckovItemAdder] MainPlayerInput is not available; game shortcuts were not suspended.");
+                    return;
+                }
+
+                int suspended = 0;
+                foreach (InputActionMap actionMap in mainInput.actions.actionMaps)
+                {
+                    if (actionMap == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (InputAction action in actionMap.actions)
+                    {
+                        if (action == null || IsPointerAction(action.name) || !action.enabled)
+                        {
+                            continue;
+                        }
+
+                        _suspendedGameActions.Add(action);
+                        action.Disable();
+                        suspended++;
+                    }
+                }
+
+                _gameInputSuspended = true;
+                Debug.Log("[DuckovItemAdder] Suspended " + suspended + " game input actions while the panel is open.");
+            }
+            catch (Exception ex)
+            {
+                _gameInputSuspended = true;
+                Debug.LogWarning("[DuckovItemAdder] Could not suspend game input actions: " + ex.Message);
+            }
+        }
+
+        private void ResumeGameKeyboardInput()
+        {
+            if (!_gameInputSuspended && _suspendedGameActions.Count == 0)
+            {
+                return;
+            }
+
+            int resumed = 0;
+            for (int i = 0; i < _suspendedGameActions.Count; i++)
+            {
+                InputAction action = _suspendedGameActions[i];
+                if (action == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    action.Enable();
+                    resumed++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[DuckovItemAdder] Could not restore game input action: " + ex.Message);
+                }
+            }
+
+            _suspendedGameActions.Clear();
+            _gameInputSuspended = false;
+            if (resumed > 0)
+            {
+                Debug.Log("[DuckovItemAdder] Restored " + resumed + " game input actions.");
+            }
+        }
+
+        private static bool IsPointerAction(string actionName)
+        {
+            switch (actionName)
+            {
+                case "Point":
+                case "Click":
+                case "MiddleClick":
+                case "RightClick":
+                case "ScrollWheel":
+                case "MouseDelta":
+                case "TrackedDevicePosition":
+                case "TrackedDeviceOrientation":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool PatchItemPrefabIcon(int typeId, Sprite icon)
+        {
+            if (typeId <= 0 || icon == null || _prefabIconPatches.ContainsKey(typeId))
+            {
+                return false;
+            }
+
+            Item prefab = null;
+            try
+            {
+                prefab = ItemAssetsCollection.GetPrefab(typeId);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[DuckovItemAdder] Could not read prefab for item id " + typeId + ": " + ex.Message);
+            }
+
+            if (prefab == null || !ItemAdderService.IsPlaceholderIcon(prefab.Icon))
+            {
+                return false;
+            }
+
+            _prefabIconPatches[typeId] = new PrefabIconPatch
+            {
+                Prefab = prefab,
+                OriginalIcon = prefab.Icon
+            };
+            prefab.Icon = icon;
+            return true;
+        }
+
+        private void RestorePrefabIcons()
+        {
+            foreach (PrefabIconPatch patch in _prefabIconPatches.Values)
+            {
+                if (patch.Prefab != null)
+                {
+                    patch.Prefab.Icon = patch.OriginalIcon;
+                }
+            }
+
+            _prefabIconPatches.Clear();
+        }
+
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             Hide();
@@ -1100,5 +1271,10 @@ namespace DuckovItemAdder
             public GameObject SelectedMarker;
         }
 
+        private sealed class PrefabIconPatch
+        {
+            public Item Prefab;
+            public Sprite OriginalIcon;
+        }
     }
 }
